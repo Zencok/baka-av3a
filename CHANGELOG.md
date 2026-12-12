@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 - 2026-12-12
+
+- Reuse bounded decoder checkpoints for repeated seeks in container playback
+  and range reads. Cold seeks still replay the required synthesis history.
+- Keep core, container and CLI versions aligned.
+
 ## 0.1.2 - 2026-11-24
 
 - Reuse 1.5 KiB of local workspace across the eight short-window IMDCT blocks,
