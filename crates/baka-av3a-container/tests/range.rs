@@ -139,6 +139,31 @@ fn seek_replay_trim_cancel_and_stale_responses() {
             .unwrap()
             .samples[17 * 12..]
     );
+    // After discarding all compressed bytes, the repeated seek should request
+    // only the target and following packets, even from an earlier position.
+    reader.begin_seek(0).unwrap();
+    assert_eq!(next(&mut reader, &bytes).pcm.samples, first.pcm.samples);
+    reader.clear_cache().unwrap();
+    reader.begin_seek(2 * 1024 + 17).unwrap();
+    let request = reader.next_request().unwrap();
+    assert_eq!(
+        request.bytes.start,
+        reader.track().packet_range(2).unwrap().start
+    );
+    reader
+        .accept(&request, &bytes[request.bytes.clone()])
+        .unwrap();
+    let DecodeStep::Frame(repeated) = reader.next_frame().unwrap() else {
+        panic!("unexpected preroll");
+    };
+    assert_eq!(repeated.pcm.samples, seek.pcm.samples);
+    assert_eq!(
+        next(&mut reader, &bytes).pcm.samples,
+        expected
+            .decode(track.packet(3).unwrap().bytes)
+            .unwrap()
+            .samples
+    );
     reader.begin_seek(0).unwrap();
     assert_eq!(next(&mut reader, &bytes).pcm.samples, first.pcm.samples);
     reader.begin_seek(u64::MAX).unwrap();
@@ -224,4 +249,66 @@ fn truncated_metadata_and_huge_boxes_are_rejected_before_allocation() {
         probe.accept(&r, &bytes).unwrap();
         assert!(probe.next_request().is_err());
     }
+}
+
+#[test]
+fn repeated_track_seek_skips_preroll_and_preserves_history() {
+    use baka_av3a_container::playback::{Error, TrackDecoder};
+    let bytes = fixture::file(true, false, 0);
+    let mut player = TrackDecoder::from_decoder(Track::parse(&bytes).unwrap(), decoder()).unwrap();
+    let mut calls = 0;
+    let first = player
+        .seek_with_cancel(2048 + 19, || {
+            calls += 1;
+            false
+        })
+        .unwrap()
+        .unwrap();
+    let following = player.next_frame().unwrap().unwrap();
+    let cold = calls;
+    calls = 0;
+    assert!(matches!(
+        player.seek_with_cancel(2048, || {
+            calls += 1;
+            calls == 3
+        }),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(player.next_packet_index(), 4);
+    calls = 0;
+    let repeat = player
+        .seek_with_cancel(2048 + 19, || {
+            calls += 1;
+            false
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(cold - calls, 2); // One fewer cancellation poll per skipped preroll packet.
+    assert_eq!(repeat.pcm.samples, first.pcm.samples);
+    assert_eq!(
+        player.next_frame().unwrap().unwrap().pcm.samples,
+        following.pcm.samples
+    );
+}
+
+#[test]
+fn backward_seek_reuses_periodic_playback_history() {
+    let bytes = fixture::with_count(false, false, 0, 67);
+    let (index, _) = index(&bytes);
+    let mut reader = RangeDecoder::new(index, decoder()).unwrap();
+    for _ in 0..65 {
+        next(&mut reader, &bytes);
+    }
+    let expected = next(&mut reader, &bytes);
+    let following = next(&mut reader, &bytes);
+    reader.begin_seek(65 * 1024 + 23).unwrap();
+    assert!(matches!(
+        reader.next_frame().unwrap(),
+        DecodeStep::Preroll { packet_index: 64 }
+    ));
+    assert_eq!(
+        next(&mut reader, &bytes).pcm.samples,
+        expected.pcm.samples[23 * 12..]
+    );
+    assert_eq!(next(&mut reader, &bytes).pcm.samples, following.pcm.samples);
 }

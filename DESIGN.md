@@ -37,7 +37,10 @@ specific byte ranges, validates responses and retains bounded cache/history stat
 Network I/O, authentication, URL refresh, retries and audio-device management remain external.
 
 Container timestamps are media times. Nontrivial edit-list presentation mapping is unsupported.
-Seek rebuilds codec history by replay; it is not constant-time random-access decoding.
+Track and Range decoders retain the initial state and up to 16 recent checkpoints,
+captured every 64 packets during playback or replay and immediately before seek targets.
+Seeking restores the closest available state at or before the target and replays the gap.
+A cold seek or an evicted prefix can still require replay from the beginning.
 Pending seeks use separate state and can be cancelled without replacing committed playback.
 Do not deliver stale requests to a new Range generation.
 

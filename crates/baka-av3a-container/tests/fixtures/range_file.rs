@@ -14,6 +14,10 @@ fn words(values: &[u32]) -> Vec<u8> {
 }
 
 pub fn file(front: bool, wide: bool, padding: usize) -> Vec<u8> {
+    with_count(front, wide, padding, 4)
+}
+
+pub fn with_count(front: bool, wide: bool, padding: usize, count: u32) -> Vec<u8> {
     let mut p = bed_frame::frame(true);
     let crc = baka_av3a_core::payload_crc(&p[7..]);
     p[3] = (p[3] & 0xe0) | (crc >> 11) as u8;
@@ -27,7 +31,7 @@ pub fn file(front: bool, wide: bool, padding: usize) -> Vec<u8> {
         let mut stsd = words(&[0, 1]);
         stsd.extend(atom(b"av3a", &entry));
         let mut stbl = atom(b"stsd", &stsd);
-        stbl.extend(atom(b"stsz", &words(&[0, p.len() as u32, 4])));
+        stbl.extend(atom(b"stsz", &words(&[0, p.len() as u32, count])));
         let mut offsets = words(&[0, 1]);
         if wide {
             offsets.extend(offset.to_be_bytes());
@@ -35,15 +39,15 @@ pub fn file(front: bool, wide: bool, padding: usize) -> Vec<u8> {
             offsets.extend((offset as u32).to_be_bytes());
         }
         stbl.extend(atom(if wide { b"co64" } else { b"stco" }, &offsets));
-        stbl.extend(atom(b"stsc", &words(&[0, 1, 1, 4, 1])));
-        stbl.extend(atom(b"stts", &words(&[0, 1, 4, 1024])));
+        stbl.extend(atom(b"stsc", &words(&[0, 1, 1, count, 1])));
+        stbl.extend(atom(b"stts", &words(&[0, 1, count, 1024])));
         let mut mdia = atom(b"hdlr", &[&[0; 8][..], b"soun"].concat());
-        mdia.extend(atom(b"mdhd", &words(&[0, 0, 0, 44100, 4096, 0])));
+        mdia.extend(atom(b"mdhd", &words(&[0, 0, 0, 44100, count * 1024, 0])));
         mdia.extend(atom(b"minf", &atom(b"stbl", &stbl)));
         atom(b"moov", &atom(b"trak", &atom(b"mdia", &mdia)))
     };
     let mut media = vec![0; padding];
-    media.extend(p.repeat(4));
+    media.extend(p.repeat(count as usize));
     let mdat = atom(b"mdat", &media);
     if front {
         [moov((moov(0).len() + 8 + padding) as u64), mdat].concat()

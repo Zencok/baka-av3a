@@ -1,6 +1,6 @@
 //! Pull requests for PCM and transactional asynchronous seek replay.
 use super::{RangeRequest, RangeTrack};
-use crate::playback::{Error, TimedPcm};
+use crate::playback::{Checkpoints, Error, TimedPcm};
 use baka_av3a_core::decoder::Decoder;
 
 struct Seek {
@@ -21,7 +21,7 @@ pub enum DecodeStep {
 pub struct RangeDecoder {
     track: RangeTrack,
     decoder: Decoder,
-    initial: Decoder,
+    checkpoints: Checkpoints,
     cursor: usize,
     generation: u64,
     seek: Option<Seek>,
@@ -38,7 +38,7 @@ impl RangeDecoder {
         let cache = track.prefix.clone();
         Ok(Self {
             track,
-            initial: decoder.clone(),
+            checkpoints: Checkpoints::new(&decoder),
             decoder,
             cursor: 0,
             generation: 0,
@@ -140,6 +140,8 @@ impl RangeDecoder {
             .validate_packet(cursor, bytes)
             .map_err(Error::Container)?;
         if let Some(seek) = &mut self.seek {
+            self.checkpoints
+                .remember(cursor, &seek.decoder, cursor == seek.target);
             let mut pcm = seek.decoder.decode(packet.bytes).map_err(Error::Decode)?;
             self.generation = generation;
             if cursor < seek.target {
@@ -166,6 +168,7 @@ impl RangeDecoder {
         } else {
             let pcm = self.decoder.decode(packet.bytes).map_err(Error::Decode)?;
             self.cursor += 1;
+            self.checkpoints.remember(self.cursor, &self.decoder, false);
             self.generation = generation;
             Ok(DecodeStep::Frame(TimedPcm {
                 packet_index: cursor,
@@ -186,11 +189,7 @@ impl RangeDecoder {
             return Ok(false);
         }
         let target = self.track.packet_index_at(ticks);
-        let (decoder, cursor) = if target < self.cursor {
-            (self.initial.clone(), 0)
-        } else {
-            (self.decoder.clone(), self.cursor)
-        };
+        let (decoder, cursor) = self.checkpoints.restore(&self.decoder, target);
         self.seek = Some(Seek {
             decoder,
             cursor,

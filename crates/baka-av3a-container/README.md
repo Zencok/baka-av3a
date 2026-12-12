@@ -26,7 +26,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 PCM decoding requires externally supplied model/LSF assets and optional mode-specific
 codebooks. Assets, HTTP/TLS transport and audio-device management are not bundled.
 MP4 edit-list presentation mapping is unsupported; timestamps refer to media time.
-Seek may replay earlier packets to rebuild codec history.
+`TrackDecoder` and `RangeDecoder` reuse a bounded set of decoder checkpoints when seeking.
+Uncached positions may still require replay from the beginning.
 
 [Documentation and integration](https://github.com/Zencok/baka-av3a)
 · [Chinese documentation](https://github.com/Zencok/baka-av3a/blob/main/README.zh-CN.md)

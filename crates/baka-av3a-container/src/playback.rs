@@ -5,7 +5,54 @@ use baka_av3a_core::{
     model::HyperModel,
     shaping::LsfCodebooks,
 };
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
+
+// Each entry is the exact state BEFORE its packet, including metadata and noise.
+// Valid prefixes remain reusable even when a later seek step is cancelled.
+pub(crate) struct Checkpoints {
+    initial: Decoder,
+    recent: VecDeque<(usize, Decoder)>,
+}
+
+impl Checkpoints {
+    pub(crate) fn new(initial: &Decoder) -> Self {
+        Self {
+            initial: initial.clone(),
+            recent: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn remember(&mut self, cursor: usize, decoder: &Decoder, target: bool) {
+        const LIMIT: usize = 16;
+        if cursor == 0 || (!target && !cursor.is_multiple_of(64)) {
+            return;
+        }
+        debug_assert_eq!(decoder.decoded_frames(), cursor as u64);
+        if let Some(i) = self.recent.iter().position(|(index, _)| *index == cursor) {
+            let entry = self.recent.remove(i).unwrap();
+            self.recent.push_back(entry);
+            return;
+        }
+        if self.recent.len() == LIMIT {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((cursor, decoder.clone()));
+    }
+
+    pub(crate) fn restore(&self, current: &Decoder, target: usize) -> (Decoder, usize) {
+        // A seek to EOF can move the public cursor without decoding any packets.
+        let position = current.decoded_frames() as usize;
+        let (cursor, decoder) = self
+            .recent
+            .iter()
+            .map(|(i, d)| (*i, d))
+            .chain([(position, current)])
+            .filter(|(i, _)| *i <= target)
+            .max_by_key(|(i, _)| *i)
+            .unwrap_or((0, &self.initial));
+        (decoder.clone(), cursor)
+    }
+}
 
 #[derive(Debug)]
 pub enum Error {
@@ -37,7 +84,7 @@ pub struct TimedPcm {
 pub struct TrackDecoder<'a> {
     track: Track<'a>,
     decoder: Decoder,
-    initial_decoder: Decoder,
+    checkpoints: Checkpoints,
     cursor: usize,
 }
 impl<'a> TrackDecoder<'a> {
@@ -59,7 +106,7 @@ impl<'a> TrackDecoder<'a> {
         }
         Ok(Self {
             track,
-            initial_decoder: decoder.clone(),
+            checkpoints: Checkpoints::new(&decoder),
             decoder,
             cursor: 0,
         })
@@ -82,6 +129,7 @@ impl<'a> TrackDecoder<'a> {
         };
         let pcm = self.decoder.decode(packet.bytes).map_err(Error::Decode)?;
         self.cursor += 1;
+        self.checkpoints.remember(self.cursor, &self.decoder, false);
         Ok(Some(TimedPcm {
             packet_index: packet.index,
             dts: packet.dts,
@@ -108,12 +156,7 @@ impl<'a> TrackDecoder<'a> {
             return Ok(None);
         }
         let target = self.track.packet_at(ticks);
-        let mut decoder = self.decoder.clone();
-        let mut cursor = self.cursor;
-        if target.index < cursor {
-            decoder = self.initial_decoder.clone();
-            cursor = 0;
-        }
+        let (mut decoder, mut cursor) = self.checkpoints.restore(&self.decoder, target.index);
         while cursor < target.index {
             if cancelled() {
                 return Err(Error::Cancelled);
@@ -122,10 +165,14 @@ impl<'a> TrackDecoder<'a> {
                 .decode(self.track.packet(cursor).unwrap().bytes)
                 .map_err(Error::Decode)?;
             cursor += 1;
+            if cursor < target.index {
+                self.checkpoints.remember(cursor, &decoder, false);
+            }
         }
         if cancelled() {
             return Err(Error::Cancelled);
         }
+        self.checkpoints.remember(cursor, &decoder, true);
         let mut pcm = decoder.decode(target.bytes).map_err(Error::Decode)?;
         if cancelled() {
             return Err(Error::Cancelled);
