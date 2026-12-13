@@ -1,8 +1,15 @@
+<div align="center">
+
 # baka-av3a
 
 **纯 Rust AV3A 音频解码器。**
 
+[![Rust](https://img.shields.io/badge/Rust-2024-DEA584?logo=rust&logoColor=white)](Cargo.toml)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
+
 [English](README.md) · [简体中文](README.zh-CN.md)
+
+</div>
 
 将 AV3A 压缩包解码为交错多声道 `f32` PCM，提供 MP4 解封装、增量输入、Range 播放与命令行工具。
 运行时无第三方 crate 依赖，不调用原生解码器 FFI 或外部解码进程。

@@ -1,8 +1,15 @@
+<div align="center">
+
 # baka-av3a
 
 **AV3A audio decoding in pure Rust.**
 
+[![Rust](https://img.shields.io/badge/Rust-2024-DEA584?logo=rust&logoColor=white)](Cargo.toml)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
+
 [English](README.md) · [简体中文](README.zh-CN.md)
+
+</div>
 
 `baka-av3a` turns compressed AV3A packets into interleaved multichannel `f32` PCM.
 It also provides MP4 demuxing, progressive input, range-based playback and a CLI.
