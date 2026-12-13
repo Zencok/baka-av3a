@@ -1,0 +1,12 @@
+{
+  "nextAction": "None",
+  "branch": "main",
+  "createdAt": "2026-12-13T11:05:30.562116Z",
+  "currentPhase": "completed",
+  "id": "readme-badges",
+  "risk": "low",
+  "complexity": "S",
+  "title": "Add README badges",
+  "domain": "docs",
+  "status": "completed"
+}
