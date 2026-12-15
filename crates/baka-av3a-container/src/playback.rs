@@ -13,6 +13,8 @@ pub(crate) struct Checkpoints {
     initial: Decoder,
     pub(crate) exact: bool,
     recent: VecDeque<(usize, Decoder)>,
+    // Only fully warmed fast targets. Never evict or seed exact history.
+    approximate: VecDeque<(usize, Decoder)>,
 }
 
 impl Checkpoints {
@@ -21,6 +23,7 @@ impl Checkpoints {
             initial: initial.clone(),
             exact: true,
             recent: VecDeque::new(),
+            approximate: VecDeque::new(),
         }
     }
 
@@ -41,9 +44,21 @@ impl Checkpoints {
         self.recent.push_back((cursor, decoder.clone()));
     }
 
+    pub(crate) fn remember_fast(&mut self, cursor: usize, decoder: &Decoder) {
+        const LIMIT: usize = 4;
+        if self.approximate.iter().any(|(i, _)| *i == cursor) {
+            return;
+        }
+        if self.approximate.len() == LIMIT {
+            self.approximate.pop_front();
+        }
+        self.approximate.push_back((cursor, decoder.clone()));
+    }
+
     pub(crate) fn restore(
         &self,
         current: &Decoder,
+        current_cursor: usize,
         target: usize,
         fast: bool,
     ) -> (Decoder, usize, bool) {
@@ -61,7 +76,17 @@ impl Checkpoints {
         // publish that branch as an exact checkpoint, even after normal reads.
         const PREROLL: usize = 8;
         if fast && target - cursor > PREROLL {
-            (self.initial.clone(), target - PREROLL, false)
+            // The approximate decoder counts from its cold start. Its public
+            // cursor is absolute, and EOF is beyond every valid target.
+            // On a tie prefer the saved target for repeatable trimmed PCM.
+            let (start, state) = (!self.exact)
+                .then_some((current_cursor, current))
+                .into_iter()
+                .chain(self.approximate.iter().map(|(i, d)| (*i, d)))
+                .filter(|(i, _)| (target - PREROLL + 1..=target).contains(i))
+                .max_by_key(|(i, _)| *i)
+                .unwrap_or((target - PREROLL, &self.initial));
+            (state.clone(), start, false)
         } else {
             (decoder.clone(), cursor, true)
         }
@@ -187,7 +212,8 @@ impl<'a> TrackDecoder<'a> {
         }
         let target = self.track.packet_at(ticks);
         let (mut decoder, mut cursor, exact) =
-            self.checkpoints.restore(&self.decoder, target.index, fast);
+            self.checkpoints
+                .restore(&self.decoder, self.cursor, target.index, fast);
         while cursor < target.index {
             if cancelled() {
                 return Err(Error::Cancelled);
@@ -205,6 +231,8 @@ impl<'a> TrackDecoder<'a> {
         }
         if exact {
             self.checkpoints.remember(cursor, &decoder, true);
+        } else {
+            self.checkpoints.remember_fast(cursor, &decoder);
         }
         let mut pcm = decoder.decode(target.bytes).map_err(Error::Decode)?;
         if cancelled() {

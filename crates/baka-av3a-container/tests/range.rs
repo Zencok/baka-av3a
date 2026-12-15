@@ -329,6 +329,24 @@ fn fast_seek_limits_io_without_polluting_exact_history() {
     let frame = next(&mut reader, &bytes);
     assert_eq!((frame.packet_index, frame.skipped_samples), (480, 13));
     assert_eq!(next(&mut reader, &bytes).packet_index, 481);
+    reader.begin_fast_seek(483 * 1024).unwrap();
+    assert!(matches!(
+        reader.next_frame().unwrap(),
+        DecodeStep::Preroll { packet_index: 482 }
+    ));
+    assert!(reader.cancel_seek().unwrap());
+    assert_eq!(reader.next_packet_index(), 482);
+    reader.clear_cache().unwrap();
+    reader.begin_fast_seek(480 * 1024 + 15).unwrap();
+    let repeat = reader.next_request().unwrap();
+    assert_eq!(
+        repeat.bytes.start,
+        reader.track().packet_range(480).unwrap().start
+    );
+    assert_eq!(
+        next(&mut reader, &bytes).pcm.samples,
+        frame.pcm.samples[2 * 12..]
+    );
     reader.begin_seek(480 * 1024).unwrap();
     assert_eq!(
         reader.next_request().unwrap().bytes.start,
@@ -356,6 +374,16 @@ fn fast_seek_limits_io_without_polluting_exact_history() {
         frame.pcm.samples
     );
     assert_eq!(player.next_frame().unwrap().unwrap().packet_index, 481);
+    assert!(player.seek_fast(u64::MAX).unwrap().is_none());
+    assert_eq!(
+        player
+            .seek_fast(480 * 1024 + 13)
+            .unwrap()
+            .unwrap()
+            .pcm
+            .samples,
+        frame.pcm.samples
+    );
     let mut polls = 0;
     player
         .seek_with_cancel(12 * 1024, || {

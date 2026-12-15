@@ -187,7 +187,7 @@ fn cold_seek_pcm_comparison() {
         let ticks = track.duration_ticks() * 9 / 10;
         let target = track.packet_index_at(ticks);
         let mut reader = RangeDecoder::new(track, decoder.clone()).unwrap();
-        let mut run = |fast| {
+        let mut run = |fast, expected_preroll| {
             let now = std::time::Instant::now();
             if fast {
                 reader.begin_fast_seek(ticks).unwrap();
@@ -207,7 +207,7 @@ fn cold_seek_pcm_comparison() {
                     DecodeStep::Finished => panic!("unexpected EOF"),
                     DecodeStep::Frame(frame) => {
                         assert_eq!(frame.packet_index, target);
-                        assert_eq!(count, if fast { target.min(8) } else { target });
+                        assert_eq!(count, expected_preroll);
                         println!(
                             "fast={fast} elapsed={:?} preroll={count} fetched={fetched}",
                             now.elapsed()
@@ -217,8 +217,10 @@ fn cold_seek_pcm_comparison() {
                 }
             }
         };
-        let fast = run(true);
-        let exact = run(false);
+        let fast = run(true, target.min(8));
+        let repeated = run(true, 0);
+        assert_eq!(fast.pcm.samples, repeated.pcm.samples);
+        let exact = run(false, if target <= 8 { 0 } else { target });
         assert_eq!(fast.skipped_samples, exact.skipped_samples);
         let a = fast.pcm.to_i16();
         let b = exact.pcm.to_i16();

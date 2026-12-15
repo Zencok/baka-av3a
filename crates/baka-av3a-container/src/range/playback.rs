@@ -144,6 +144,8 @@ impl RangeDecoder {
             if seek.exact {
                 self.checkpoints
                     .remember(cursor, &seek.decoder, cursor == seek.target);
+            } else if cursor == seek.target {
+                self.checkpoints.remember_fast(cursor, &seek.decoder);
             }
             let mut pcm = seek.decoder.decode(packet.bytes).map_err(Error::Decode)?;
             self.generation = generation;
@@ -204,7 +206,9 @@ impl RangeDecoder {
             return Ok(false);
         }
         let target = self.track.packet_index_at(ticks);
-        let (decoder, cursor, exact) = self.checkpoints.restore(&self.decoder, target, fast);
+        let (decoder, cursor, exact) =
+            self.checkpoints
+                .restore(&self.decoder, self.cursor, target, fast);
         self.seek = Some(Seek {
             exact,
             decoder,
