@@ -4,6 +4,7 @@ use crate::playback::{Checkpoints, Error, TimedPcm};
 use baka_av3a_core::decoder::Decoder;
 
 struct Seek {
+    exact: bool,
     decoder: Decoder,
     cursor: usize,
     target: usize,
@@ -140,8 +141,10 @@ impl RangeDecoder {
             .validate_packet(cursor, bytes)
             .map_err(Error::Container)?;
         if let Some(seek) = &mut self.seek {
-            self.checkpoints
-                .remember(cursor, &seek.decoder, cursor == seek.target);
+            if seek.exact {
+                self.checkpoints
+                    .remember(cursor, &seek.decoder, cursor == seek.target);
+            }
             let mut pcm = seek.decoder.decode(packet.bytes).map_err(Error::Decode)?;
             self.generation = generation;
             if cursor < seek.target {
@@ -157,6 +160,7 @@ impl RangeDecoder {
             pcm.samples
                 .drain(..usize::from(skip) * usize::from(pcm.channels));
             let seek = self.seek.take().unwrap();
+            self.checkpoints.exact = seek.exact;
             self.decoder = seek.decoder;
             self.cursor = cursor + 1;
             Ok(DecodeStep::Frame(TimedPcm {
@@ -168,7 +172,9 @@ impl RangeDecoder {
         } else {
             let pcm = self.decoder.decode(packet.bytes).map_err(Error::Decode)?;
             self.cursor += 1;
-            self.checkpoints.remember(self.cursor, &self.decoder, false);
+            if self.checkpoints.exact {
+                self.checkpoints.remember(self.cursor, &self.decoder, false);
+            }
             self.generation = generation;
             Ok(DecodeStep::Frame(TimedPcm {
                 packet_index: cursor,
@@ -181,6 +187,15 @@ impl RangeDecoder {
     /// Replays all required history, never pretending that arbitrary packets are independent.
     /// Returns false for a seek to EOF; no data request is needed in that case.
     pub fn begin_seek(&mut self, ticks: u64) -> Result<bool, Error> {
+        self.start_seek(ticks, false)
+    }
+    /// Cancellable interactive seek with at most eight preroll packets.
+    /// Sample trimming is exact, but noise and persistent metadata can differ.
+    /// Use `begin_seek` for sequentially equivalent decoder state.
+    pub fn begin_fast_seek(&mut self, ticks: u64) -> Result<bool, Error> {
+        self.start_seek(ticks, true)
+    }
+    fn start_seek(&mut self, ticks: u64, fast: bool) -> Result<bool, Error> {
         let generation = self.next_generation()?;
         self.generation = generation;
         if ticks >= self.track.duration_ticks() {
@@ -189,8 +204,9 @@ impl RangeDecoder {
             return Ok(false);
         }
         let target = self.track.packet_index_at(ticks);
-        let (decoder, cursor) = self.checkpoints.restore(&self.decoder, target);
+        let (decoder, cursor, exact) = self.checkpoints.restore(&self.decoder, target, fast);
         self.seek = Some(Seek {
+            exact,
             decoder,
             cursor,
             target,

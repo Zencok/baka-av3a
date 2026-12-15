@@ -312,3 +312,56 @@ fn backward_seek_reuses_periodic_playback_history() {
     );
     assert_eq!(next(&mut reader, &bytes).pcm.samples, following.pcm.samples);
 }
+
+#[test]
+fn fast_seek_limits_io_without_polluting_exact_history() {
+    let bytes = fixture::with_count(false, false, 0, 500);
+    let (track, _) = index(&bytes);
+    let start = track.packet_range(472).unwrap().start;
+    let mut reader = RangeDecoder::new(track, decoder()).unwrap();
+    reader.begin_fast_seek(480 * 1024 + 13).unwrap();
+    let stale = reader.next_request().unwrap();
+    assert_eq!(stale.bytes.start, start);
+    assert!(reader.cancel_seek().unwrap());
+    assert_eq!(reader.next_packet_index(), 0);
+    reader.begin_fast_seek(480 * 1024 + 13).unwrap();
+    assert!(reader.accept(&stale, &bytes[stale.bytes.clone()]).is_err());
+    let frame = next(&mut reader, &bytes);
+    assert_eq!((frame.packet_index, frame.skipped_samples), (480, 13));
+    assert_eq!(next(&mut reader, &bytes).packet_index, 481);
+    reader.begin_seek(480 * 1024).unwrap();
+    assert_eq!(
+        reader.next_request().unwrap().bytes.start,
+        reader.track().packet_range(0).unwrap().start
+    );
+    assert!(reader.cancel_seek().unwrap());
+    assert!(!reader.begin_fast_seek(500 * 1024).unwrap());
+    reader.begin_seek(12 * 1024).unwrap();
+    assert_eq!(
+        reader.next_request().unwrap().bytes.start,
+        reader.track().packet_range(0).unwrap().start
+    );
+    let mut player = baka_av3a_container::playback::TrackDecoder::from_decoder(
+        Track::parse(&bytes).unwrap(),
+        decoder(),
+    )
+    .unwrap();
+    assert_eq!(
+        player
+            .seek_fast(480 * 1024 + 13)
+            .unwrap()
+            .unwrap()
+            .pcm
+            .samples,
+        frame.pcm.samples
+    );
+    assert_eq!(player.next_frame().unwrap().unwrap().packet_index, 481);
+    let mut polls = 0;
+    player
+        .seek_with_cancel(12 * 1024, || {
+            polls += 1;
+            false
+        })
+        .unwrap();
+    assert_eq!(polls, 15);
+}

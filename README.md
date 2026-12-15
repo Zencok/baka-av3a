@@ -80,7 +80,7 @@ Invalid packets do not commit decoder state. Configuration changes require an ex
 | HOA | Orders 1–3; reduced-transport third-order configurations require an external basis asset |
 | Metadata | Static and dynamic metadata accompany PCM; parsing does not imply automatic effect processing |
 | MP4 | Regular and fragmented MP4; sequential progressive input and sparse Range reads |
-| Seek | Media-time positioning with history replay, preroll, PCM trimming and seek cancellation |
+| Seek | Exact history replay by default. Interactive `seek_fast` and `begin_fast_seek` trim to the target sample with up to eight preroll packets. Noise and persistent metadata may differ. |
 | Validation | CRC, input bounds, truncation, track ambiguity and unsupported configuration checks |
 | Timing | Media timestamps; MP4 edit-list presentation-time mapping is not implemented |
 

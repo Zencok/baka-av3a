@@ -11,6 +11,7 @@ use std::{collections::VecDeque, sync::Arc};
 // Valid prefixes remain reusable even when a later seek step is cancelled.
 pub(crate) struct Checkpoints {
     initial: Decoder,
+    pub(crate) exact: bool,
     recent: VecDeque<(usize, Decoder)>,
 }
 
@@ -18,6 +19,7 @@ impl Checkpoints {
     pub(crate) fn new(initial: &Decoder) -> Self {
         Self {
             initial: initial.clone(),
+            exact: true,
             recent: VecDeque::new(),
         }
     }
@@ -39,18 +41,30 @@ impl Checkpoints {
         self.recent.push_back((cursor, decoder.clone()));
     }
 
-    pub(crate) fn restore(&self, current: &Decoder, target: usize) -> (Decoder, usize) {
+    pub(crate) fn restore(
+        &self,
+        current: &Decoder,
+        target: usize,
+        fast: bool,
+    ) -> (Decoder, usize, bool) {
         // A seek to EOF can move the public cursor without decoding any packets.
         let position = current.decoded_frames() as usize;
         let (cursor, decoder) = self
             .recent
             .iter()
             .map(|(i, d)| (*i, d))
-            .chain([(position, current)])
+            .chain(self.exact.then_some((position, current)))
             .filter(|(i, _)| *i <= target)
             .max_by_key(|(i, _)| *i)
             .unwrap_or((0, &self.initial));
-        (decoder.clone(), cursor)
+        // A fresh decoder has no earlier noise or metadata history. Never
+        // publish that branch as an exact checkpoint, even after normal reads.
+        const PREROLL: usize = 8;
+        if fast && target - cursor > PREROLL {
+            (self.initial.clone(), target - PREROLL, false)
+        } else {
+            (decoder.clone(), cursor, true)
+        }
     }
 }
 
@@ -129,7 +143,9 @@ impl<'a> TrackDecoder<'a> {
         };
         let pcm = self.decoder.decode(packet.bytes).map_err(Error::Decode)?;
         self.cursor += 1;
-        self.checkpoints.remember(self.cursor, &self.decoder, false);
+        if self.checkpoints.exact {
+            self.checkpoints.remember(self.cursor, &self.decoder, false);
+        }
         Ok(Some(TimedPcm {
             packet_index: packet.index,
             dts: packet.dts,
@@ -140,12 +156,26 @@ impl<'a> TrackDecoder<'a> {
     pub fn seek(&mut self, ticks: u64) -> Result<Option<TimedPcm>, Error> {
         self.seek_with_cancel(ticks, || false)
     }
+    /// Interactive seek with at most eight preroll packets and exact sample trimming.
+    /// Noise and persistent metadata may differ from sequential playback.
+    /// Use `seek` when full decoder history is required.
+    pub fn seek_fast(&mut self, ticks: u64) -> Result<Option<TimedPcm>, Error> {
+        self.seek_impl(ticks, true, || false)
+    }
     /// Restore all filter/noise history by replay, then trim to the target sample.
     /// Cancellation is checked between packets and preserves the previous position.
     /// Media timestamps are used; MP4 edit lists are not applied here.
     pub fn seek_with_cancel(
         &mut self,
         ticks: u64,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<TimedPcm>, Error> {
+        self.seek_impl(ticks, false, cancelled)
+    }
+    fn seek_impl(
+        &mut self,
+        ticks: u64,
+        fast: bool,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Option<TimedPcm>, Error> {
         if cancelled() {
@@ -156,7 +186,8 @@ impl<'a> TrackDecoder<'a> {
             return Ok(None);
         }
         let target = self.track.packet_at(ticks);
-        let (mut decoder, mut cursor) = self.checkpoints.restore(&self.decoder, target.index);
+        let (mut decoder, mut cursor, exact) =
+            self.checkpoints.restore(&self.decoder, target.index, fast);
         while cursor < target.index {
             if cancelled() {
                 return Err(Error::Cancelled);
@@ -165,14 +196,16 @@ impl<'a> TrackDecoder<'a> {
                 .decode(self.track.packet(cursor).unwrap().bytes)
                 .map_err(Error::Decode)?;
             cursor += 1;
-            if cursor < target.index {
+            if exact && cursor < target.index {
                 self.checkpoints.remember(cursor, &decoder, false);
             }
         }
         if cancelled() {
             return Err(Error::Cancelled);
         }
-        self.checkpoints.remember(cursor, &decoder, true);
+        if exact {
+            self.checkpoints.remember(cursor, &decoder, true);
+        }
         let mut pcm = decoder.decode(target.bytes).map_err(Error::Decode)?;
         if cancelled() {
             return Err(Error::Cancelled);
@@ -182,6 +215,7 @@ impl<'a> TrackDecoder<'a> {
         .min(1024) as u16;
         pcm.samples
             .drain(..usize::from(skip) * usize::from(pcm.channels));
+        self.checkpoints.exact = exact;
         self.decoder = decoder;
         self.cursor = target.index + 1;
         Ok(Some(TimedPcm {

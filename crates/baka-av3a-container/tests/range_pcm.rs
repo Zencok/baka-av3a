@@ -163,3 +163,75 @@ fn local_sparse_corpus_index() {
     }
     println!("six sparse indexes: {total} exact packets and valid CRCs");
 }
+
+#[test]
+#[ignore = "requires local MP4 corpus and model assets"]
+fn cold_seek_pcm_comparison() {
+    let root = PathBuf::from(std::env::var_os("BAKA_AV3A_ORACLE_DIR").unwrap());
+    let media = std::env::var_os("BAKA_AV3A_SAMPLE_DIR").unwrap();
+    let decoder = Decoder::new(
+        Arc::new(HyperModel::parse(&std::fs::read(root.join("model.bin")).unwrap()).unwrap()),
+        Arc::new(LsfCodebooks::parse(&std::fs::read(root.join("lsf.bin")).unwrap()).unwrap()),
+    )
+    .with_mcr(Arc::new(
+        McrCodebooks::parse(&std::fs::read(root.join("mcr.bin")).unwrap()).unwrap(),
+    ));
+    let mut cases = 0;
+    for file in std::fs::read_dir(media).unwrap() {
+        let file = file.unwrap().path();
+        if !file.extension().is_some_and(|e| e == "mp4") {
+            continue;
+        }
+        let bytes = std::fs::read(file).unwrap();
+        let (track, _, _) = index(&bytes);
+        let ticks = track.duration_ticks() * 9 / 10;
+        let target = track.packet_index_at(ticks);
+        let mut reader = RangeDecoder::new(track, decoder.clone()).unwrap();
+        let mut run = |fast| {
+            let now = std::time::Instant::now();
+            if fast {
+                reader.begin_fast_seek(ticks).unwrap();
+            } else {
+                reader.begin_seek(ticks).unwrap();
+            }
+            let mut count = 0;
+            let mut fetched = 0;
+            loop {
+                match reader.next_frame().unwrap() {
+                    DecodeStep::NeedInput => {
+                        let req = reader.next_request().unwrap();
+                        fetched += req.bytes.len();
+                        reader.accept(&req, &bytes[req.bytes.clone()]).unwrap();
+                    }
+                    DecodeStep::Preroll { .. } => count += 1,
+                    DecodeStep::Finished => panic!("unexpected EOF"),
+                    DecodeStep::Frame(frame) => {
+                        assert_eq!(frame.packet_index, target);
+                        assert_eq!(count, if fast { target.min(8) } else { target });
+                        println!(
+                            "fast={fast} elapsed={:?} preroll={count} fetched={fetched}",
+                            now.elapsed()
+                        );
+                        break frame;
+                    }
+                }
+            }
+        };
+        let fast = run(true);
+        let exact = run(false);
+        assert_eq!(fast.skipped_samples, exact.skipped_samples);
+        let a = fast.pcm.to_i16();
+        let b = exact.pcm.to_i16();
+        assert_eq!(a.len(), b.len());
+        let error = a
+            .iter()
+            .zip(&b)
+            .map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2))
+            .sum::<f64>();
+        let signal = b.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+        println!("relative RMS={:.5}", (error / signal.max(1.)).sqrt());
+        assert!(error <= signal.max(1.) * 0.01);
+        cases += 1;
+    }
+    assert!(cases > 0);
+}

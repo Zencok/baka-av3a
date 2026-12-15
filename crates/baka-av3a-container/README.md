@@ -27,7 +27,10 @@ PCM decoding requires externally supplied model/LSF assets and optional mode-spe
 codebooks. Assets, HTTP/TLS transport and audio-device management are not bundled.
 MP4 edit-list presentation mapping is unsupported; timestamps refer to media time.
 `TrackDecoder` and `RangeDecoder` reuse a bounded set of decoder checkpoints when seeking.
-Uncached positions may still require replay from the beginning.
+Default seeks can require replay from the beginning. For interactive playback,
+`TrackDecoder::seek_fast` and `RangeDecoder::begin_fast_seek` decode up to eight
+preceding packets and trim to the same sample. Noise and persistent metadata may
+differ until the next exact seek. Range seeks remain cancellable.
 
 [Documentation and integration](https://github.com/Zencok/baka-av3a)
 · [Chinese documentation](https://github.com/Zencok/baka-av3a/blob/main/README.zh-CN.md)
