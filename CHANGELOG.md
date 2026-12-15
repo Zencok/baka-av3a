@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 - 2026-12-15
+
+- Batch transpose convolution by stride phase to speed up decoding and seek preroll while preserving floating-point accumulation order.
+
 ## 0.1.4 - 2026-12-15
 
 - Bound interactive seeks to eight preroll packets and reuse nearby warm states without changing exact replay.

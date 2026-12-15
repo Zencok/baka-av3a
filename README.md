@@ -19,7 +19,7 @@ Requires **Rust 1.100.0**, edition 2024.
 ## Quick start
 
 ```sh
-cargo install baka-av3a-cli --version 0.1.4 --locked
+cargo install baka-av3a-cli --version 0.1.5 --locked
 baka-av3a inspect input.mp4
 baka-av3a decode input.mp4 output.wav MODEL.bin LSF.bin
 ```
@@ -41,8 +41,8 @@ cargo run --release -p baka-av3a-cli -- decode input.mp4 output.wav MODEL.bin LS
 
 ```toml
 [dependencies]
-baka-av3a-core = "0.1.4"
-baka-av3a-container = "0.1.4" # optional MP4 support
+baka-av3a-core = "0.1.5"
+baka-av3a-container = "0.1.5" # optional MP4 support
 ```
 
 ```rust,no_run
