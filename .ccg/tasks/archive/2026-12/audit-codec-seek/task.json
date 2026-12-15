@@ -1,0 +1,12 @@
+{
+  "status": "completed",
+  "title": "Optimize baka-av3a decoder seeks",
+  "currentPhase": "completed",
+  "createdAt": "2026-12-15T08:48:24.4619525Z",
+  "id": "audit-codec-seek",
+  "branch": "main",
+  "complexity": "M",
+  "nextAction": "device verification",
+  "risk": "medium",
+  "domain": "audio"
+}
