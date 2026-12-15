@@ -27,38 +27,62 @@ pub(super) fn synthesize(layers: &[Layer], mut features: Vec<f32>) -> Result<Vec
             return Err(Error::Invalid("synthesis network input"));
         }
         let mut output = vec![0.0; layer.output_lines * layer.output_channels];
-        let padding = (layer.kernel_size - 1) / 2;
-        for out_channel in 0..layer.output_channels {
-            for line in 0..layer.output_lines {
-                let first_tap = (layer.stride - 1 + padding + layer.stride - line % layer.stride)
-                    % layer.stride;
-                let taps = (layer.kernel_size + layer.stride - 1 - first_tap) / layer.stride;
-                let mut value = dot(layer.input_channels * taps, |index| {
-                    let in_channel = index / taps;
-                    let tap = first_tap + (index % taps) * layer.stride;
-                    let Some(position) = (line + tap).checked_sub(padding) else {
-                        return 0.0;
-                    };
-                    let input_line = position / layer.stride;
-                    if input_line >= layer.input_lines {
-                        return 0.0;
-                    }
-                    let kernel = layer.kernel_size - 1 - tap;
-                    let weight = layer.weights[(kernel * layer.output_channels + out_channel)
-                        * layer.input_channels
-                        + in_channel];
-                    weight * features[in_channel * layer.input_lines + input_line]
-                });
-                if !layer.bias.is_empty() {
-                    value += layer.bias[out_channel];
-                }
-                output[out_channel * layer.output_lines + line] = value;
-            }
-        }
+        convolve(layer, &features, &mut output);
         activate(layer, &mut output)?;
         features = output;
     }
     Ok(features)
+}
+
+// Adjacent outputs of the same stride phase share taps and weights.
+// Keep dot's four accumulation lanes and independent remainder per line.
+fn convolve(layer: &Layer, features: &[f32], output: &mut [f32]) {
+    const WIDTH: usize = 32;
+    let stride = layer.stride;
+    let padding = (layer.kernel_size - 1) / 2;
+    for (out, row) in output.chunks_exact_mut(layer.output_lines).enumerate() {
+        for phase in 0..stride {
+            let first = (stride - 1 + padding + stride - phase) % stride;
+            let taps = layer.kernel_size.saturating_sub(first).div_ceil(stride);
+            let bulk = layer.input_channels * taps / 8 * 8;
+            for base in (0..layer.input_lines).step_by(WIDTH) {
+                let width = WIDTH.min(layer.input_lines - base);
+                let mut sums = [[0.0f32; WIDTH]; 5];
+                for (channel, input) in features.chunks_exact(layer.input_lines).enumerate() {
+                    for (j, tap) in (first..layer.kernel_size).step_by(stride).enumerate() {
+                        let index = channel * taps + j;
+                        let lane = if index < bulk { (index % 8) / 2 } else { 4 };
+                        let kernel = layer.kernel_size - 1 - tap;
+                        let weight = layer.weights[(kernel * layer.output_channels + out)
+                            * layer.input_channels
+                            + channel];
+                        let pos = base * stride + phase + tap;
+                        let skip = padding.saturating_sub(pos).div_ceil(stride);
+                        let start = pos.saturating_sub(padding) / stride;
+                        let count = width
+                            .saturating_sub(skip)
+                            .min(input.len().saturating_sub(start));
+                        if count == 0 {
+                            continue;
+                        }
+                        let src = &input[start..start + count];
+                        let dst = &mut sums[lane][skip..skip + count];
+                        for (sum, &value) in dst.iter_mut().zip(src) {
+                            *sum += weight * value;
+                        }
+                    }
+                }
+                for i in 0..width {
+                    let mut value =
+                        ((sums[0][i] + sums[1][i]) + (sums[2][i] + sums[3][i])) + sums[4][i];
+                    if !layer.bias.is_empty() {
+                        value += layer.bias[out];
+                    }
+                    row[(base + i) * stride + phase] = value;
+                }
+            }
+        }
+    }
 }
 
 fn activate(layer: &Layer, values: &mut [f32]) -> Result<(), Error> {
@@ -146,6 +170,83 @@ mod tests {
             bias: vec![],
             beta: vec![],
             gamma: vec![],
+        }
+    }
+
+    #[test]
+    fn tiled_convolution_matches_scalar_products_bit_for_bit() {
+        for stride in [1, 2] {
+            for kernel in [1, 2, 3, 4, 5, 11, 31] {
+                for (lines, channels) in [
+                    (1, 1),
+                    (7, 2),
+                    (16, 16),
+                    (33, 5),
+                    (65, 7),
+                    (64, 8),
+                    (128, 4),
+                ] {
+                    let mut seed = 13u32;
+                    let mut values = |count| {
+                        (0..count)
+                            .map(|_| {
+                                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                                (seed as i32) as f32 / 1e9
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let mut layer = layer(kernel, stride, values(kernel * channels * 3));
+                    layer.input_lines = lines;
+                    layer.output_lines = lines * stride;
+                    layer.input_channels = channels;
+                    layer.output_channels = 3;
+                    if channels % 2 == 0 {
+                        layer.bias = values(3);
+                    }
+                    let features = values(lines * channels);
+                    let mut output = vec![0.; layer.output_lines * 3];
+                    let padding = (layer.kernel_size - 1) / 2;
+                    for out_channel in 0..layer.output_channels {
+                        for line in 0..layer.output_lines {
+                            let first_tap = (layer.stride - 1 + padding + layer.stride
+                                - line % layer.stride)
+                                % layer.stride;
+                            let taps =
+                                (layer.kernel_size + layer.stride - 1 - first_tap) / layer.stride;
+                            let mut value = dot(layer.input_channels * taps, |index| {
+                                let in_channel = index / taps;
+                                let tap = first_tap + (index % taps) * layer.stride;
+                                let Some(position) = (line + tap).checked_sub(padding) else {
+                                    return 0.0;
+                                };
+                                let input_line = position / layer.stride;
+                                if input_line >= layer.input_lines {
+                                    return 0.0;
+                                }
+                                let kernel = layer.kernel_size - 1 - tap;
+                                let weight = layer.weights[(kernel * layer.output_channels
+                                    + out_channel)
+                                    * layer.input_channels
+                                    + in_channel];
+                                weight * features[in_channel * layer.input_lines + input_line]
+                            });
+                            if !layer.bias.is_empty() {
+                                value += layer.bias[out_channel];
+                            }
+                            output[out_channel * layer.output_lines + line] = value;
+                        }
+                    }
+
+                    let actual = synthesize(&[layer], features).unwrap();
+                    assert!(
+                        actual
+                            .iter()
+                            .zip(output)
+                            .all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "stride {stride}, kernel {kernel}, lines {lines}, channels {channels}"
+                    );
+                }
+            }
         }
     }
     #[test]
