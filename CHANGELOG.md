@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 - 2026-12-15
+
+- Bound interactive seeks to eight preroll packets and reuse nearby warm states without changing exact replay.
+
 ## 0.1.3 - 2026-12-12
 
 - Reuse bounded decoder checkpoints for repeated seeks in container playback
